@@ -1,1 +1,3 @@
-Server response samples, copied from the shapes in PocketRisu server/node/server.cjs and model-jobs.cjs (main, v1.18.0).
+Response shapes copied from PocketRisu main (server/node/server.cjs: /api/test_auth, /api/login,
+/api/token/refresh, checkAuth; server/node/model-jobs.cjs: rowToJson, GET /api/model-jobs, GET /api/model-jobs/:id).
+Tokens, ids and timestamps are synthetic.
