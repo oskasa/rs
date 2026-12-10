@@ -3,8 +3,9 @@ import AVFoundation
 /// Keeps the app process awake in the background by playing silence.
 ///
 /// Only runs while a generation job is being watched. The session mixes with other audio,
-/// so YouTube or music keep playing; if another app interrupts us anyway, we restart
-/// when the interruption ends.
+/// so YouTube or music keep playing. It restarts itself after an interruption ends, after
+/// the media services reset, and when the audio route or hardware format changes
+/// (AirPods, car Bluetooth), because AVAudioEngine stops on its own in those cases.
 @MainActor
 final class BackgroundKeeper {
     static let shared = BackgroundKeeper()
@@ -12,6 +13,7 @@ final class BackgroundKeeper {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var wanted = false
+    private var sessionActivated = false
     private(set) var isRunning = false
 
     private init() {
@@ -19,13 +21,22 @@ final class BackgroundKeeper {
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let ended = raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .ended
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
-                if ended { self.restartIfWanted() } else { self.isRunning = false }
+                if ended { self.restartIfWanted() } else { self.teardownEngine() }
             }
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.restartIfWanted() }
+            MainActor.assumeIsolated { self?.restartIfWanted() }
+        }
+        center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restartIfWanted() }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.wanted, self.engine?.isRunning != true else { return }
+                self.restartIfWanted()
+            }
         }
     }
 
@@ -36,12 +47,13 @@ final class BackgroundKeeper {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
+            sessionActivated = true
 
             let engine = AVAudioEngine()
             let player = AVAudioPlayerNode()
             guard let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1),
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22_050)
-            else { return }
+            else { throw CocoaError(.featureUnsupported) }
             buffer.frameLength = buffer.frameCapacity
             if let samples = buffer.floatChannelData?[0] {
                 samples.update(repeating: 0, count: Int(buffer.frameLength))
@@ -56,27 +68,35 @@ final class BackgroundKeeper {
             self.player = player
             isRunning = true
         } catch {
-            teardown()
+            teardownEngine()
+            deactivateSession()
         }
     }
 
     func stop() {
         wanted = false
-        teardown()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        teardownEngine()
+        deactivateSession()
     }
 
     private func restartIfWanted() {
         guard wanted else { return }
-        teardown()
+        teardownEngine()
         start()
     }
 
-    private func teardown() {
+    private func teardownEngine() {
         player?.stop()
         engine?.stop()
         player = nil
         engine = nil
         isRunning = false
+    }
+
+    /// Only undo what `start()` did, so returning to the app never disturbs other audio.
+    private func deactivateSession() {
+        guard sessionActivated else { return }
+        sessionActivated = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

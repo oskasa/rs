@@ -43,16 +43,15 @@ final class JobMonitor {
     // MARK: Watching
 
     private func watch(_ client: ServerClient) async {
-        // The page may still be creating the job if the user left right after sending.
-        var jobs = (try? await client.activeMainJobs()) ?? []
-        if jobs.isEmpty {
-            try? await Task.sleep(for: .seconds(2))
-            jobs = (try? await client.activeMainJobs()) ?? []
-        }
-        guard !jobs.isEmpty, !Task.isCancelled else { return }
+        // Retries through network hand-offs, and once more if the page is still creating the job.
+        guard case .jobs(let jobs) = await JobDiscovery.discover(fetch: { try await client.activeMainJobs() }),
+              !Task.isCancelled
+        else { return }
 
         BackgroundKeeper.shared.start()
-        endBackgroundTask()
+        // Only let go of the background task once the audio really keeps us awake;
+        // otherwise keep polling for as long as iOS lets this task run.
+        if BackgroundKeeper.shared.isRunning { endBackgroundTask() }
 
         let ids = jobs.map(\.id)
         var watch = JobWatch(tracked: ids, startedAt: Date(), alreadyNotified: loadNotified())
@@ -68,6 +67,9 @@ final class JobMonitor {
                 switch event {
                 case .notifyDone(let id): await post(id: id, body: "응답이 도착했어요")
                 case .notifyFailed(let id): await post(id: id, body: "응답 생성에 실패했어요")
+                case .stop(reason: .serverUnreachable):
+                    await post(id: "server-lost-\(Int(Date().timeIntervalSince1970))",
+                               body: "노트북 서버에 연결할 수 없어서 응답 알림을 멈췄어요. 앱을 열면 응답을 이어서 받아요.")
                 case .stop: break
                 }
             }
@@ -107,8 +109,10 @@ final class JobMonitor {
 
     private func beginBackgroundTask() {
         guard backgroundTask == .invalid else { return }
+        // The expiration handler runs on the main thread and must end the task before it returns,
+        // or iOS terminates the app.
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "pocketrisu.jobcheck") { [weak self] in
-            Task { @MainActor in self?.endBackgroundTask() }
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
         }
     }
 

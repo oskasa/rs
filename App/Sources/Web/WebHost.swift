@@ -57,7 +57,7 @@ final class WebHost: NSObject, ObservableObject {
 
     /// Shows `url`. Does nothing when that page is already loaded.
     func show(_ url: URL) {
-        if url == currentURL && webView.url != nil && phase != .idle { return }
+        if url == currentURL && webView.url != nil && (phase == .ready || phase == .loading) { return }
         currentURL = url
         load()
     }
@@ -84,7 +84,8 @@ final class WebHost: NSObject, ObservableObject {
     private func load() {
         guard let url = currentURL else { return }
         phase = .loading
-        webView.load(URLRequest(url: url))
+        // A sleeping laptop behind Tailscale never refuses the connection; fail in 15 s, not 60.
+        webView.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 15))
     }
 
     private func networkCameBack() {
@@ -119,13 +120,22 @@ final class WebHost: NSObject, ObservableObject {
         return top
     }
 
-    private func present(_ controller: UIViewController) {
-        guard let top = topViewController() else { return }
+    /// A controller that can present right now, or nil while one is appearing or going away
+    /// (UIKit silently drops a presentation in that state).
+    private func presenter() -> UIViewController? {
+        guard let top = topViewController(), !top.isBeingDismissed, !top.isBeingPresented else { return nil }
+        return top
+    }
+
+    @discardableResult
+    private func present(_ controller: UIViewController) -> Bool {
+        guard let top = presenter() else { return false }
         if let popover = controller.popoverPresentationController {
             popover.sourceView = top.view
             popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 40, width: 1, height: 1)
         }
         top.present(controller, animated: true)
+        return true
     }
 
     private func share(_ file: URL) {
@@ -260,36 +270,34 @@ extension WebHost: WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async {
-        guard topViewController() != nil else { return }
+        // If no alert can be shown right now, answer with the default so the page never hangs.
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in done.resume() })
-            present(alert)
+            if !present(alert) { done.resume() }
         }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                  initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        guard topViewController() != nil else { return false }
-        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in done.resume(returning: false) })
             alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in done.resume(returning: true) })
-            present(alert)
+            if !present(alert) { done.resume(returning: false) }
         }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
                  defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
-        guard topViewController() != nil else { return nil }
-        return await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+        await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
             let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
             alert.addTextField { $0.text = defaultText }
             alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in done.resume(returning: nil) })
             alert.addAction(UIAlertAction(title: "확인", style: .default) { [weak alert] _ in
                 done.resume(returning: alert?.textFields?.first?.text ?? "")
             })
-            present(alert)
+            if !present(alert) { done.resume(returning: nil) }
         }
     }
 }
