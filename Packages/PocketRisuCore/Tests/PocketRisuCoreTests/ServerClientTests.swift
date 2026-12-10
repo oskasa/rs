@@ -51,9 +51,10 @@ final class ServerClientTests: XCTestCase {
     func testWrongPassword() async {
         transport.on("POST /api/login", .status(400, #"{"error":"Password incorrect"}"#))
         await assertThrows(.wrongPassword) { try await self.makeClient().verifyPassword() }
-        let body = try? JSONSerialization.jsonObject(with: transport.requests[0].httpBody ?? Data()) as? [String: String]
+        let login = transport.requests.first
+        let body = try? JSONSerialization.jsonObject(with: login?.httpBody ?? Data()) as? [String: String]
         XCTAssertEqual(body?["password"], "pw")
-        XCTAssertEqual(transport.requests[0].value(forHTTPHeaderField: "Content-Type"), "application/json")
+        XCTAssertEqual(login?.value(forHTTPHeaderField: "Content-Type"), "application/json")
     }
 
     func testPasswordNotSet() async {
@@ -67,7 +68,7 @@ final class ServerClientTests: XCTestCase {
         transport.on("POST /api/login", .fixture(200, "login"))
         transport.on("GET /api/model-jobs?active=1", .fixture(200, "model-jobs-active"))
         _ = try await makeClient().activeMainJobs()
-        let jobRequest = transport.requests.last!
+        let jobRequest = try XCTUnwrap(transport.requests.last)
         XCTAssertEqual(MockTransport.key(for: jobRequest), "GET /api/model-jobs?active=1")
         XCTAssertEqual(jobRequest.value(forHTTPHeaderField: "risu-auth"), "login-token-1")
     }
@@ -98,6 +99,7 @@ final class ServerClientTests: XCTestCase {
         XCTAssertEqual(jobs.count, 1)
         XCTAssertEqual(transport.keys, ["POST /api/login", "GET /api/model-jobs?active=1",
                                         "POST /api/token/refresh", "GET /api/model-jobs?active=1"])
+        guard transport.requests.count == 4 else { return }
         XCTAssertEqual(transport.requests[2].value(forHTTPHeaderField: "risu-auth"), "login-token-1")
         XCTAssertEqual(transport.requests[3].value(forHTTPHeaderField: "risu-auth"), "refreshed-token-2")
     }
