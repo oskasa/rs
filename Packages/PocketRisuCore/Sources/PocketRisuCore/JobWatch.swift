@@ -16,6 +16,8 @@ public struct JobWatch: Sendable {
     private let maxDuration: TimeInterval
     private var notified: Set<String>
     private var finished = false
+    private let serverLossLimit: TimeInterval
+    private var lastContact: Date
 
     public init(tracked: [String], startedAt: Date, alreadyNotified: Set<String>, maxDuration: TimeInterval = 3900,
                 serverLossLimit: TimeInterval = 300) {
@@ -23,6 +25,8 @@ public struct JobWatch: Sendable {
         pending = tracked.filter { seen.insert($0).inserted }
         self.startedAt = startedAt
         self.maxDuration = maxDuration
+        self.serverLossLimit = serverLossLimit
+        lastContact = startedAt
         notified = alreadyNotified
     }
 
@@ -30,10 +34,17 @@ public struct JobWatch: Sendable {
     public var notifiedIDs: Set<String> { notified }
 
     /// Feeds one round of poll results. A missing key or a failed poll means "no news" —
-    /// a flaky network never ends the watch early; only the time limit does.
+    /// a short outage never ends the watch. It ends when every job is finished, when the
+    /// server has not answered for `serverLossLimit`, or after `maxDuration`.
     public mutating func apply(_ results: [String: Result<ModelJob?, Error>], at time: Date) -> [JobWatchEvent] {
         guard !finished else { return [] }
         var events: [JobWatchEvent] = []
+
+        let heardFromServer = pending.contains { id in
+            if case .success? = results[id] { return true }
+            return false
+        }
+        if heardFromServer { lastContact = time }
 
         for id in pending {
             guard case .success(let job)? = results[id] else { continue }
@@ -54,6 +65,9 @@ public struct JobWatch: Sendable {
         if pending.isEmpty {
             finished = true
             events.append(.stop(reason: .allFinished))
+        } else if time.timeIntervalSince(lastContact) > serverLossLimit {
+            finished = true
+            events.append(.stop(reason: .serverUnreachable))
         } else if time.timeIntervalSince(startedAt) > maxDuration {
             finished = true
             events.append(.stop(reason: .timedOut))
