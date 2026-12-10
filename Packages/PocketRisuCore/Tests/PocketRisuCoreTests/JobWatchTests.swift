@@ -67,6 +67,25 @@ final class JobWatchTests: XCTestCase {
         XCTAssertEqual(watch.notifiedIDs, ["a", "b"])
     }
 
+    func testServerUnreachableFor5MinutesStops() {
+        var watch = JobWatch(tracked: ["a"], startedAt: t0, alreadyNotified: [])
+        let down: Result<ModelJob?, Error> = .failure(ServerError.unreachable)
+        XCTAssertEqual(watch.apply(["a": down], at: t0 + 150), [])
+        XCTAssertEqual(watch.apply(["a": down], at: t0 + 299), [])
+        XCTAssertEqual(watch.apply(["a": down], at: t0 + 301), [.stop(reason: .serverUnreachable)])
+        XCTAssertTrue(watch.isFinished)
+        XCTAssertTrue(watch.notifiedIDs.isEmpty)
+    }
+
+    func testShortOutagesResetOnContact() {
+        var watch = JobWatch(tracked: ["a"], startedAt: t0, alreadyNotified: [])
+        let down: Result<ModelJob?, Error> = .failure(ServerError.unreachable)
+        XCTAssertEqual(watch.apply(["a": down], at: t0 + 240), [])
+        XCTAssertEqual(watch.apply(["a": job("a", .running)], at: t0 + 243), [])
+        XCTAssertEqual(watch.apply(["a": down], at: t0 + 480), [])
+        XCTAssertFalse(watch.isFinished)
+    }
+
     func testTimeoutAfter3900s() {
         var watch = JobWatch(tracked: ["a"], startedAt: t0, alreadyNotified: [])
         XCTAssertEqual(watch.apply(["a": job("a", .running)], at: t0 + 3901), [.stop(reason: .timedOut)])

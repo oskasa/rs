@@ -1,6 +1,6 @@
 import Foundation
 
-public enum StopReason: Equatable, Sendable { case allFinished, timedOut }
+public enum StopReason: Equatable, Sendable { case allFinished, timedOut, serverUnreachable }
 
 public enum JobWatchEvent: Equatable, Sendable {
     case notifyDone(id: String)
@@ -17,7 +17,8 @@ public struct JobWatch: Sendable {
     private var notified: Set<String>
     private var finished = false
 
-    public init(tracked: [String], startedAt: Date, alreadyNotified: Set<String>, maxDuration: TimeInterval = 3900) {
+    public init(tracked: [String], startedAt: Date, alreadyNotified: Set<String>, maxDuration: TimeInterval = 3900,
+                serverLossLimit: TimeInterval = 300) {
         var seen = Set<String>()
         pending = tracked.filter { seen.insert($0).inserted }
         self.startedAt = startedAt
